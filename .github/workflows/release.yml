@@ -1,9 +1,12 @@
 name: "Release new ext"
 
+# main builds use the commit SHA and releases use the Git tag.
 on:
   release:
         types:
           - created
+  push:
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -16,10 +19,15 @@ env:
   OP_IMAGE: blockchain-op-rethx
   DOCKERFILE: Dockerfile
   AWS_REGION: us-east-1
-  CHAINS: "plasma botanix"
+  CHAINS: "plasma"
+  # Trusted only for main and release tags.
+  AWS_ROLE_ARN: arn:aws:iam::294354037686:role/chaintable-reth-x-ecr-public-publish
 
 jobs:
   build-artifacts:
+    if: |
+      (github.event_name == 'release' && startsWith(github.ref, 'refs/tags/v')) ||
+      ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main')
     strategy:
       fail-fast: false
       matrix:
@@ -40,12 +48,17 @@ jobs:
 
       - name: Set env
         run: |
-          echo "REVISION=${GITHUB_REF#refs/*/}" >> $GITHUB_ENV
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            REVISION=${GITHUB_REF#refs/tags/}
+          else
+            REVISION=$(git rev-parse --short=7 HEAD)
+          fi
+          echo "REVISION=$REVISION" >> $GITHUB_ENV
 
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
-          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Login to Amazon ECR
@@ -74,12 +87,17 @@ jobs:
 
       - name: Set env
         run: |
-          echo "REVISION=${GITHUB_REF#refs/*/}" >> $GITHUB_ENV
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            REVISION=${GITHUB_REF#refs/tags/}
+          else
+            REVISION=$(git rev-parse --short=7 HEAD)
+          fi
+          echo "REVISION=$REVISION" >> $GITHUB_ENV
 
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
-          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Login to Amazon ECR
@@ -90,9 +108,10 @@ jobs:
 
       - name: Merge manifest and alias per-chain writers
         run: |
+          LATEST=$([[ "$GITHUB_EVENT_NAME" == release ]] && echo 1 || true)
           # repo 级 multi-arch manifest + latest
-          docker buildx imagetools create --tag ${REGISTRY}/${IMAGE}:${REVISION} --tag ${REGISTRY}/${IMAGE}:latest ${REGISTRY}/${IMAGE}:amd64-${REVISION} ${REGISTRY}/${IMAGE}:arm64-${REVISION}
+          docker buildx imagetools create --tag ${REGISTRY}/${IMAGE}:${REVISION} ${LATEST:+--tag ${REGISTRY}/${IMAGE}:latest} ${REGISTRY}/${IMAGE}:amd64-${REVISION} ${REGISTRY}/${IMAGE}:arm64-${REVISION}
           # 各链 writer 别名(同 digest,多名) + latest
           for c in ${CHAINS}; do
-            docker buildx imagetools create --tag ${REGISTRY}/${c}-writer:${REVISION} --tag ${REGISTRY}/${c}-writer:latest ${REGISTRY}/${IMAGE}:${REVISION}
+            docker buildx imagetools create --tag ${REGISTRY}/${c}-writer:${REVISION} ${LATEST:+--tag ${REGISTRY}/${c}-writer:latest} ${REGISTRY}/${IMAGE}:${REVISION}
           done
